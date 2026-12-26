@@ -335,8 +335,19 @@ describe("jfind cascade", () => {
 		expect(judge.peak).toBeGreaterThan(1);
 	});
 
+	it.each([1, 2])("skips filename judgment for %i guaranteed reads but still verifies content", async count => {
+		const dir = await tree(Object.fromEntries(Object.entries(RETRY_FILES).slice(0, count)));
+		const judge = new FakeJudge(retryRouting(passage => (passage.includes("retryBudget") ? 0.95 : 0.05)));
+		const result = await cascade(dir, { ...retryQuery, judge });
+		expect(result.hits.map(hit => hit.rel)).toEqual(["src/retry.ts"]);
+		expect(result.hits[0]!.contentScore).toBe(0.95);
+		expect(countWave(judge, "tree")).toBe(0);
+		expect(result.stats.filesRead).toBe(count);
+		expect(result.coverage).toBe("complete");
+	});
+
 	it("verifies with verifyJudge and routes filenames and sketches with judge", async () => {
-		const dir = await tree(RETRY_FILES);
+		const dir = await tree({ ...RETRY_FILES, "third.ts": "const unrelated = 2;" });
 		const judge = new FakeJudge(retryRouting(() => 0.3));
 		const verifyJudge = new FakeJudge(retryRouting(passage => (passage.includes("retryBudget") ? 0.95 : 0.05)));
 		const result = await cascade(dir, { ...retryQuery, judge, verifyJudge });
@@ -368,11 +379,15 @@ describe("jfind cascade", () => {
 	});
 
 	it("routes sketches onward when their judgment fails, counting unusable answers apart from failed requests", async () => {
-		const dir = await tree({ "a.ts": "export function parseToken() { return 1; }\n" });
+		const dir = await tree({
+			"a.ts": "export function parseToken() { return 1; }\n",
+			"b.ts": "// b",
+			"c.ts": "// c",
+		});
 		const failing = await cascade(dir, {
 			judge: new FakeJudge(request => (waveOf(request) === "files" ? new Error("sketch backend down") : 0.7)),
 		});
-		expect(failing.hits.map(hit => hit.rel)).toEqual(["a.ts"]);
+		expect(failing.hits.map(hit => hit.rel).sort()).toEqual(["a.ts", "b.ts", "c.ts"]);
 		expect(failing.stats.failed).toBe(1);
 		expect(failing.coverage).toBe("partial");
 		expect(failing.stats.failures).toEqual(["sketches: sketch backend down"]);
@@ -383,10 +398,10 @@ describe("jfind cascade", () => {
 				return wave === "tree" ? Number.NaN : wave === "files" ? new Error("sketch backend down") : 0.7;
 			}),
 		});
-		// One filename request answered with garbage, one sketch request threw, one verification succeeded.
-		expect(garbled.stats).toMatchObject({ requests: 3, failed: 1, unanswered: 1, judged: 0, filesVerified: 1 });
+		// One filename request answered with garbage, one sketch request threw, three verifications succeeded.
+		expect(garbled.stats).toMatchObject({ requests: 5, failed: 1, unanswered: 3, judged: 0, filesVerified: 3 });
 		expect(garbled.coverage).toBe("partial");
-		expect(garbled.hits.map(hit => hit.rel)).toEqual(["a.ts"]);
+		expect(garbled.hits.map(hit => hit.rel).sort()).toEqual(["a.ts", "b.ts", "c.ts"]);
 	});
 
 	it("reports unavailable with fair literal fallback rows, not an empty result, when every judge request fails", async () => {
@@ -628,10 +643,11 @@ describe("jfind cascade", () => {
 	});
 
 	it.each(["tree", "files"])("reserves verification time when %s ranking stalls", async wave => {
-		const dir = await tree({ "token.ts": "export const token = 1;\n" });
+		const dir = await tree({ "token.ts": "export const token = 1;\n", "b.ts": "// b", "c.ts": "// c" });
 		const expire = stubPhaseTimeout();
 		const deadline = new AbortController();
 		const answers = new FakeJudge(request => {
+			if (waveOf(request) === "file") return stateOf(request).file === "token.ts" ? 0.9 : 0.1;
 			if (waveOf(request) !== wave) return 0.9;
 			// A judge that ignores cancellation must not veto a later verification.
 			expire();
@@ -649,11 +665,15 @@ describe("jfind cascade", () => {
 	});
 
 	it("skips sketch routing when no filename batch answers in time, leaving verification the rest", async () => {
-		const dir = await tree({ "token.ts": "export const token = 1;\n", "parse.ts": "export const tokenParse = 2;\n" });
+		const dir = await tree({
+			"token.ts": "export const token = 1;\n",
+			"parse.ts": "export const tokenParse = 2;\n",
+			"c.ts": "// unrelated",
+		});
 		const expire = stubPhaseTimeout();
 		const answers = new FakeJudge(request => {
 			if (waveOf(request) === "tree") expire();
-			return 0.9;
+			return stateOf(request).file === "c.ts" ? 0.1 : 0.9;
 		});
 		const result = await cascade(dir, {
 			judge: answers,
@@ -777,7 +797,7 @@ describe("jfind cascade", () => {
 		]);
 		const text = firstText(result);
 		expect(text).toContain(
-			`timed out after ${formatDuration(90_000)} at "filename ranking 0/1", before any passage was verified`,
+			`timed out after ${formatDuration(90_000)} at "scoring 1 passage sketches across 1 files", before any passage was verified`,
 		);
 		expect(text).toContain("unranked literal keyword matches (not semantically judged):");
 	});
@@ -793,7 +813,7 @@ describe("jfind cascade", () => {
 			waves.push(wave);
 			return ms > 1_000 ? wave.signal : realTimeout(ms);
 		});
-		// The judge never answers: filename ranking's time share runs out (so sketch routing is skipped),
+		// The judge never answers: sketch routing's time share runs out,
 		// then find's deadline fires during verification.
 		vi.spyOn(ChainJudge.prototype, "judge").mockImplementation(async request => {
 			if (waveOf(request) === "file") deadline.abort();

@@ -53,6 +53,8 @@ const NAME_BATCH = 64;
 const JUDGE_CANDIDATES = 128;
 /** Files whose content is read and sketched. */
 const FILES = 20;
+/** These lexical leaders are read in order regardless of filename scores. */
+const GUARANTEED_READS = 2;
 /** Windows kept per read file. */
 const WINDOWS = 24;
 /** Bytes per window, tags included. */
@@ -385,7 +387,7 @@ class Cascade {
 		// If even 20 names couldn't fit, fill the read budget from the lexical leaders as usual.
 		ranked.length = Math.max(ranking.candidates, Math.min(FILES, ranked.length));
 		let namesStalled = false;
-		if (!deadlineHit && !singleFile && ranking.ranker === "judge") {
+		if (!deadlineHit && ranked.length > GUARANTEED_READS && ranking.ranker === "judge") {
 			const project = path.basename(root.path);
 			const nameJobs = chunks(ranked, NAME_BATCH).map(batch => ({
 				batch,
@@ -424,7 +426,7 @@ class Cascade {
 		// judgment; the rest of the budget follows name score, then lexical rank.
 		const selected = singleFile
 			? ranked.map(candidate => candidate.node)
-			: ranked.slice(0, Math.min(FILES, 2)).map(candidate => candidate.node);
+			: ranked.slice(0, GUARANTEED_READS).map(candidate => candidate.node);
 		if (!singleFile) {
 			ranked.sort((a, b) => (nameScore[b.node] ?? 0) - (nameScore[a.node] ?? 0) || b.lex - a.lex);
 			for (const candidate of ranked) {
