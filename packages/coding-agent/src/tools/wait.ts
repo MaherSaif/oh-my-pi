@@ -532,7 +532,12 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 		};
 		// Set while the refresh is still out after a job settled first.
 		let pendingRefresh: Promise<unknown> | undefined;
-		if (cfgLaunchEnabled.get(this.session.settings)) {
+		// nextReport watches running jobs, not results already ready for delivery.
+		// A ready result takes precedence over service state, even if discovery hangs.
+		if (
+			cfgLaunchEnabled.get(this.session.settings) &&
+			!(manager && settledAtEntry?.size && undeliveredJobs(manager, senderId).length > 0)
+		) {
 			const refresh = listServicesTolerant(this.session, signal);
 			let refreshed = false;
 			void refresh.then(

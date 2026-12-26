@@ -987,6 +987,16 @@ describe("wait", () => {
 		});
 	});
 
+	test("a result already waiting for delivery does not block on daemon discovery", async () => {
+		vi.spyOn(daemonClient, "daemonClient").mockReturnValue(Promise.withResolvers<DaemonClient>().promise);
+		const manager = quietManager();
+		const id = manager.register("bash", "earlier", async () => "done earlier", { ownerId: "Main" });
+		await manager.getJob(id)?.promise;
+		const waiting = new WaitTool(session(manager, "Main", true)).execute("wait-ready", {});
+		const result = await withTimeout(waiting, 1_000, "ready result stayed behind daemon discovery");
+		expect(result.details?.jobs?.[0]).toMatchObject({ id, status: "completed", resultText: "done earlier" });
+	});
+
 	test("a job that settles while the daemon is still being reached ends the wait", async () => {
 		vi.spyOn(daemonClient, "daemonClient").mockReturnValue(Promise.withResolvers<DaemonClient>().promise);
 		const manager = quietManager();
